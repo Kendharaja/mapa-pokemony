@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Mapa Pokemon GO - Finalna</title>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.4.1/dist/MarkerCluster.css" />
+    
+    <style>
+        html, body, #map { width: 100%; height: 100%; padding: 0; margin: 0; }
+
+        /* Style klastrów */
+        .cluster-stops {
+            background-color: rgba(51, 136, 255, 0.6);
+            border: 2px solid white;
+            border-radius: 50%;
+            color: white;
+            font-weight: bold;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            box-shadow: 0 0 10px rgba(0,0,0,0.3);
+        }
+
+        .cluster-gyms {
+            background-color: rgba(255, 51, 51, 0.6);
+            border: 2px solid white;
+            border-radius: 50%;
+            color: white;
+            font-weight: bold;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            box-shadow: 0 0 10px rgba(0,0,0,0.3);
+        }
+
+        /* Naprawa klikania - Heatmapa nie blokuje myszki */
+        .leaflet-heatmap-layer {
+            pointer-events: none; 
+            z-index: 100;
+        }
+        
+        .leaflet-control-container .leaflet-control {
+            z-index: 1000;
+            pointer-events: auto;
+        }
+    </style>
+</head>
+<body>
+
+<div id="map"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/leaflet.heat/dist/leaflet-heat.js"></script>
+<script src="https://unpkg.com/leaflet.markercluster@1.4.1/dist/leaflet.markercluster.js"></script>
+
+<script src="punkty.js"></script>
+
+<script>
+    // Czekamy na załadowanie bibliotek
+    window.onload = function() {
+        
+        if (typeof L === 'undefined') {
+            alert('Błąd: Biblioteka Leaflet nie została załadowana. Sprawdź połączenie z internetem.');
+            return;
+        }
+
+        var mymap = L.map('map').setView([52.229722, 21.011667], 13);
+
+        // --- WARSTWY PODKŁADOWE ---
+        var osm = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            maxZoom: 19, attribution: '© OpenStreetMap'
+        });
+        
+        var satellite = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+            attribution: 'Tiles &copy; Esri'
+        });
+
+        osm.addTo(mymap);
+
+        // --- GRUPY KLASTRÓW ---
+        var createStopIcon = function (cluster) {
+            return L.divIcon({ html: '<div>' + cluster.getChildCount() + '</div>', className: 'cluster-stops', iconSize: L.point(40, 40) });
+        };
+        var createGymIcon = function (cluster) {
+            return L.divIcon({ html: '<div>' + cluster.getChildCount() + '</div>', className: 'cluster-gyms', iconSize: L.point(40, 40) });
+        };
+
+        var stopsGroup = L.markerClusterGroup({ disableClusteringAtZoom: 16, iconCreateFunction: createStopIcon });
+        var gymsGroup = L.markerClusterGroup({ disableClusteringAtZoom: 16, iconCreateFunction: createGymIcon });
+
+        // --- KONWERSJA I WSTAWIANIE DANYCH (GEOJSON) ---
+        var heatPoints = [];
+
+        if (typeof poiData !== 'undefined' && poiData.poi) {
+            
+            // 1. Tworzymy strukturę GeoJSON
+            var geoJsonData = {
+                "type": "FeatureCollection",
+                "features": poiData.poi.map(function(punkt) {
+                    return {
+                        "type": "Feature",
+                        "geometry": {
+                            "type": "Point",
+                            "coordinates": [punkt.longitude, punkt.latitude] // Kolejność: Długość, Szerokość
+                        },
+                        "properties": {
+                            "name": punkt.name || "Bez nazwy",
+                            "type": punkt.type
+                        }
+                    };
+                })
+            };
+
+            // 2. Wczytujemy GeoJSON do Leafleta
+            L.geoJSON(geoJsonData, {
+                
+                pointToLayer: function (feature, latlng) {
+                    var isGym = (feature.properties.type === 'gym');
+                    
+                    // Zbieramy punkty do heatmapy
+                    heatPoints.push([latlng.lat, latlng.lng, isGym ? 2 : 1]);
+
+                    // Zwracamy marker
+                    return L.circleMarker(latlng, {
+                        color: 'white', 
+                        weight: 1, 
+                        fillColor: isGym ? '#ff3333' : '#3388ff', 
+                        fillOpacity: 0.8, 
+                        radius: isGym ? 8 : 6
+                    });
+                },
+
+                onEachFeature: function (feature, layer) {
+                    var typeName = (feature.properties.type === 'gym') ? "Gym" : "PokéStop";
+                    layer.bindPopup("<b>" + feature.properties.name + "</b><br>Typ: " + typeName);
+                    
+                    // Sortowanie do klastrów
+                    if (feature.properties.type === 'gym') {
+                        gymsGroup.addLayer(layer);
+                    } else {
+                        stopsGroup.addLayer(layer);
+                    }
+                }
+            });
+            // Uwaga: Funkcja L.geoJSON nie musi być dodawana do mapy (.addTo), 
+            // bo ręcznie dodaliśmy warstwy do grup klastrów wewnątrz funkcji.
+
+            stopsGroup.addTo(mymap);
+            gymsGroup.addTo(mymap);
+
+            // --- HEATMAPA ---
+            var heatLayer = L.heatLayer(heatPoints, {
+                radius: 19, blur: 10, minOpacity: 0.4, max: 3.0, maxZoom: 18
+            });
+            heatLayer.addTo(mymap);
+
+            // --- PANEL WARSTW ---
+            var baseMaps = { "OpenStreetMap": osm, "Satelita": satellite };
+            var overlayMaps = {
+                "<span style='color:#3388ff'>●</span> PokéStopy": stopsGroup,
+                "<span style='color:#ff3333'>●</span> Gymy": gymsGroup,
+                "🔥 Heatmapa": heatLayer
+            };
+            
+            L.control.layers(baseMaps, overlayMaps, {collapsed: false}).addTo(mymap);
+        } else {
+            console.error("Błąd: Nie znaleziono danych poiData.");
+        }
+    };
+</script>
+</body>
+</html>
